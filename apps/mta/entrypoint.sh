@@ -52,12 +52,31 @@ chown root:nobody /etc/pingsell-hook.env
 chmod 640 /etc/pingsell-hook.env
 
 # --- Postfix ------------------------------------------------------------------------------
-# Deliverability: each mailbox provider gets a few connections at a time, and a provider that answers
-# "slow down" (4xx) is retried later with a growing delay instead of being hammered.
-MICROSOFT_MAP=""
-for d in outlook.com outlook.fr hotmail.com hotmail.fr hotmail.co.uk live.com live.fr msn.com; do
-  MICROSOFT_MAP="${MICROSOFT_MAP:+${MICROSOFT_MAP}, }${d}=slow:"
-done
+# Deliverability, the way Brevo does it: each mailbox provider has its own pace (one connection, a pause
+# between two emails), so a new IP never sends a burst. A provider that refuses for reputation or volume
+# (5.7.x « try again later », Microsoft S3150, Orange OFR…) is retried later with a growing delay
+# instead of the email being lost and the campaign paused.
+# group:domains:seconds between two emails to the same domain
+ISP_GROUPS="
+gmail:gmail.com googlemail.com:1
+microsoft:outlook.com outlook.fr hotmail.com hotmail.fr hotmail.co.uk hotmail.it hotmail.es hotmail.de live.com live.fr msn.com:4
+orange:orange.fr wanadoo.fr voila.fr:4
+frisp:free.fr aliceadsl.fr sfr.fr neuf.fr cegetel.net club-internet.fr laposte.net bbox.fr numericable.fr:3
+yahoo:yahoo.com yahoo.fr ymail.com aol.com aol.fr:2
+apple:icloud.com me.com mac.com:2
+"
+TRANSPORTS="${MAIL_DOMAIN}=pingsell-hook:"
+printf '%s\n' "${ISP_GROUPS}" | while IFS=: read -r group domains delay; do
+  [ -n "${group}" ] || continue
+  for d in ${domains}; do printf ', %s=%s:' "${d}" "${group}"; done
+done > /tmp/transports
+TRANSPORTS="${TRANSPORTS}$(cat /tmp/transports)"
+
+# Reputation / volume refusals become « try again later » (4.7.x): Postfix keeps the email and retries.
+cat > /etc/postfix/reply_filter <<'EOF2'
+/^5([0-9][0-9][ -])5\.7\.(0|1|28)([^0-9].*)?$/	4${1}4.7.${2}${3}
+/^5([0-9][0-9][ -])(.*(S3150|S3140|OFR|blocklist|block list|blacklist|reputation|too many|rate limit|try again|essayer plus tard|temporar|unsolicited|spamhaus).*)$/	4$1$2
+EOF2
 
 postconf -e \
   "myhostname = ${MAIL_HOSTNAME}" \
@@ -75,7 +94,7 @@ postconf -e \
   "alias_maps =" \
   "mynetworks = ${INTERNAL_NETWORKS}" \
   "relay_domains = ${MAIL_DOMAIN}" \
-  "transport_maps = inline:{ ${MAIL_DOMAIN}=pingsell-hook:, ${MICROSOFT_MAP} }" \
+  "transport_maps = inline:{ ${TRANSPORTS} }" \
   "pingsell-hook_destination_recipient_limit = 1" \
   "recipient_delimiter = +" \
   "smtpd_relay_restrictions = permit_mynetworks, reject_unauth_destination" \
@@ -93,18 +112,26 @@ postconf -e \
   "milter_default_action = accept" \
   "maximal_queue_lifetime = 2d" \
   "bounce_queue_lifetime = 1d" \
-  "default_destination_concurrency_limit = 5" \
-  "smtp_destination_concurrency_limit = 5" \
-  "smtp_destination_concurrency_failed_cohort_limit = 10" \
-  "minimal_backoff_time = 5m" \
-  "maximal_backoff_time = 1h" \
-  "queue_run_delay = 5m" \
-  "slow_destination_concurrency_limit = 2" \
-  "slow_destination_rate_delay = 0" \
-  "slow_destination_concurrency_failed_cohort_limit = 10"
+  "smtp_reply_filter = regexp:/etc/postfix/reply_filter" \
+  "default_destination_concurrency_limit = 2" \
+  "smtp_destination_concurrency_limit = 2" \
+  "smtp_destination_rate_delay = 1s" \
+  "smtp_destination_concurrency_failed_cohort_limit = 1" \
+  "minimal_backoff_time = 10m" \
+  "maximal_backoff_time = 2h" \
+  "queue_run_delay = 5m"
 
-# Microsoft (Outlook, Hotmail, Live) is the strictest with new senders: fewer connections at once.
-postconf -M "slow/unix=slow unix - - n - - smtp"
+# One delivery transport per provider group, each with its own pace. A group whose server refuses a whole
+# session is left alone until the next retry (failed cohort = 1), like Brevo pausing one provider.
+printf '%s\n' "${ISP_GROUPS}" | while IFS=: read -r group domains delay; do
+  [ -n "${group}" ] || continue
+  postconf -M "${group}/unix=${group} unix - - n - - smtp"
+  postconf -e \
+    "${group}_destination_rate_delay = ${delay}s" \
+    "${group}_destination_concurrency_limit = 1" \
+    "${group}_destination_concurrency_failed_cohort_limit = 1" \
+    "${group}_initial_destination_concurrency = 1"
+done
 
 # Public port 25: inbound mail for MAIL_DOMAIN only. Never relays, whatever the source IP
 # (behind Docker's port publishing every client could look "internal").
