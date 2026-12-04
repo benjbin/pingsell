@@ -72,8 +72,12 @@ printf '%s\n' "${ISP_GROUPS}" | while IFS=: read -r group domains delay; do
 done > /tmp/transports
 TRANSPORTS="${TRANSPORTS}$(cat /tmp/transports)"
 
+# A full or inactive mailbox is a dead address: refused at once (5.2.2) so Pingsell removes the contact,
+# instead of hitting the provider every few minutes for two days (that is what lowers the IP's reputation).
 # Reputation / volume refusals become « try again later » (4.7.x): Postfix keeps the email and retries.
 cat > /etc/postfix/reply_filter <<'EOF2'
+/^4([0-9][0-9][ -])4\.2\.2([^0-9].*)?$/	5${1}5.2.2${2}
+/^[45]([0-9][0-9][ -])(.*(mailbox (is )?(full|inactive|disabled)|over ?quota|quota exceeded|inactive (user|account)|account (is )?(disabled|inactive)|boite (pleine|inactive)).*)$/	5${1}5.2.2 ${2}
 /^5([0-9][0-9][ -])5\.7\.(0|1|28)([^0-9].*)?$/	4${1}4.7.${2}${3}
 /^5([0-9][0-9][ -])(.*(S3150|S3140|OFR|blocklist|block list|blacklist|reputation|too many|rate limit|try again|essayer plus tard|temporar|unsolicited|spamhaus).*)$/	4$1$2
 EOF2

@@ -38,9 +38,9 @@ export function findMessageId(recipient: string | null, raw: string): string | n
 
 /** A permanent failure that means "this address does not exist", not "you were filtered". */
 function isHardFailure(status: string, diagnostic: string | null): boolean {
-  if (/^5\.1\.\d+$/.test(status) || status === '5.2.1') return true;
+  if (/^5\.1\.\d+$/.test(status) || status === '5.2.1' || status === '5.2.2') return true;
   if (status.startsWith('5.7')) return false; // policy / reputation: our problem, not the address
-  return /user unknown|unknown user|no such (user|mailbox)|does not exist|invalid (recipient|mailbox)|recipient (address )?rejected|mailbox unavailable|address rejected/i.test(diagnostic ?? '');
+  return /user unknown|unknown user|no such (user|mailbox)|does not exist|invalid (recipient|mailbox)|recipient (address )?rejected|mailbox unavailable|address rejected|mailbox (is )?(full|inactive|disabled)|over ?quota|quota exceeded|inactive (user|account)|account (is )?(disabled|inactive)|boite (pleine|inactive)/i.test(diagnostic ?? '');
 }
 
 /** Classifies a raw DSN / ARF email received on a bounce address. */
