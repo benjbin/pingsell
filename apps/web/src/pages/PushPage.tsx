@@ -57,8 +57,8 @@ export function PushPage() {
   const config = useAsync(() => api.push.config(), []);
   const [tab, setTab] = useState<Tab>("send");
   const devices = config.data?.devices;
-  const ready = !!config.data && (config.data.fcm.configured || config.data.apns.configured || config.data.expo.configured);
   const setup = config.data ? pushSetupOf(config.data) : null;
+  const ready = !!setup?.key;
   // Keeps the sidebar's « À configurer » badge in step with this page.
   useEffect(() => {
     if (config.data) publishPushSetup(config.data);
@@ -84,7 +84,11 @@ export function PushPage() {
         </div>
       )}
 
-      {setup && !pushSetupDone(setup) && <PushSetupGuide setup={setup} onSetup={() => setTab("setup")} />}
+      {config.data && setup && setup.missing.length > 0 ? (
+        <MissingKeyBanner config={config.data} missing={setup.missing} onSaved={(c) => config.setData(c)} onSetup={() => setTab("setup")} />
+      ) : (
+        setup && !pushSetupDone(setup) && <PushSetupGuide setup={setup} onSetup={() => setTab("setup")} />
+      )}
 
       <div className="mb-8 grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatCard label={t("Appareils actifs", "Active devices")} value={formatNumber(devices?.total)} icon={Smartphone} loading={config.loading} />
@@ -128,6 +132,70 @@ export function PushPage() {
           <Skeleton className="h-96 w-full rounded-[20px]" />
         ))}
     </>
+  );
+}
+
+/**
+ * Phones are registered but the key their notifications go through is missing: nothing reaches them.
+ * One button imports the Firebase file and saves it straight away.
+ */
+function MissingKeyBanner({ config, missing, onSaved, onSetup }: { config: PushConfig; missing: ("fcm" | "apns")[]; onSaved: (c: PushConfig) => void; onSetup: () => void }) {
+  const toast = useToast();
+  const [saving, setSaving] = useState(false);
+  const fcm = missing.includes("fcm");
+  const count = fcm ? config.devices.by_provider.fcm : config.devices.by_provider.apns;
+
+  function importFirebase(e: ChangeEvent<HTMLInputElement>) {
+    readFile(e, async (text) => {
+      setSaving(true);
+      try {
+        onSaved(await api.push.saveConfig({ fcm: text }));
+        toast.success(t("Firebase branché", "Firebase connected"), t("Faites un test sur votre téléphone dans « Envoyer ».", "Send a test to your phone under “Send”."));
+      } catch (err) {
+        toast.error(err);
+      } finally {
+        setSaving(false);
+      }
+    });
+  }
+
+  return (
+    <section className="mb-8 rounded-3xl bg-amber-50 p-5 ring-1 ring-amber-200 sm:p-6 dark:bg-amber-500/10 dark:ring-amber-400/20">
+      <p className="eyebrow text-amber-700 dark:text-amber-300">{t("Une étape avant d'envoyer", "One step before sending")}</p>
+      <h2 className="mt-1 font-display text-lg font-bold text-slate-900 dark:text-white">
+        {fcm
+          ? t(`${formatNumber(count)} téléphones attendent la clé Firebase`, `${formatNumber(count)} phones are waiting for the Firebase key`)
+          : t(`${formatNumber(count)} iPhone attendent la clé Apple`, `${formatNumber(count)} iPhones are waiting for the Apple key`)}
+      </h2>
+      <p className="mt-1 max-w-2xl text-sm text-slate-700 dark:text-slate-300">
+        {fcm
+          ? t(
+              "Votre app envoie ses notifications par Firebase. Sans sa clé, Google refuse tout et rien n'arrive sur les téléphones.",
+              "Your app sends its notifications through Firebase. Without its key, Google refuses everything and nothing reaches the phones.",
+            )
+          : t("Votre app envoie ses notifications par Apple (APNs). Sans sa clé .p8, rien n'arrive sur les iPhone.", "Your app sends its notifications through Apple (APNs). Without its .p8 key, nothing reaches the iPhones.")}
+      </p>
+      {fcm ? (
+        <>
+          <ol className="mt-4 list-decimal space-y-1 pl-5 text-sm text-slate-700 dark:text-slate-300">
+            <li>{t("Console Firebase › votre projet › roue dentée › Paramètres du projet › Comptes de service.", "Firebase console › your project › gear › Project settings › Service accounts.")}</li>
+            <li>{t("« Générer une nouvelle clé privée » (le langage affiché n'a aucune importance). Un fichier .json se télécharge.", "“Generate new private key” (the language shown doesn't matter). A .json file downloads.")}</li>
+            <li>{t("Choisissez ce fichier ci-dessous : c'est enregistré tout de suite.", "Pick that file below: it's saved straight away.")}</li>
+          </ol>
+          <label className={cx("mt-4 inline-flex cursor-pointer items-center gap-2 rounded-full bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900", saving && "pointer-events-none opacity-60")}>
+            <Upload className="size-4" /> {saving ? t("Enregistrement…", "Saving…") : t("Choisir le fichier Firebase (.json)", "Choose the Firebase file (.json)")}
+            <input type="file" accept="application/json,.json" className="sr-only" onChange={importFirebase} disabled={saving} />
+          </label>
+          <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+            {t("Pour les iPhone, Firebase doit aussi avoir votre clé Apple : Paramètres du projet › Cloud Messaging › app iOS.", "For iPhones, Firebase also needs your Apple key: Project settings › Cloud Messaging › iOS app.")}
+          </p>
+        </>
+      ) : (
+        <Button className="mt-4" onClick={onSetup}>
+          {t("Ajouter la clé Apple", "Add the Apple key")}
+        </Button>
+      )}
+    </section>
   );
 }
 
@@ -820,6 +888,9 @@ function readFile(e: ChangeEvent<HTMLInputElement>, onText: (text: string) => vo
   e.target.value = "";
 }
 
+/** Version publiée du SDK Android (tag Git lu par JitPack). */
+const PINGSELL_SDK_VERSION = "1.0.0";
+
 function SetupTab({ config, onSaved }: { config: PushConfig; onSaved: (c: PushConfig) => void }) {
   const toast = useToast();
   const [rotateOpen, setRotateOpen] = useState(false);
@@ -866,10 +937,128 @@ function SetupTab({ config, onSaved }: { config: PushConfig; onSaved: (c: PushCo
     }
   }
 
-  const [lang, setLang] = useState<"sdk" | "http">("sdk");
+  const [lang, setLang] = useState<"ios" | "android" | "sdk" | "http">("ios");
   const snippet = useMemo(
     () =>
-      lang === "sdk"
+      lang === "ios"
+        ? t(
+        `// iOS (Swift) — Xcode › File › Add Package Dependencies… › https://github.com/benjbin/pingsell
+import Pingsell
+
+// application(_:didFinishLaunchingWithOptions:)
+Pingsell.initialize(appKey: "${config.app_key}")   // tokenProvider: .fcm si l'app utilise Firebase
+UNUserNotificationCenter.current().delegate = self
+
+// application(_:didRegisterForRemoteNotificationsWithDeviceToken:)
+Pingsell.setAPNsToken(deviceToken)                 // ou Pingsell.setFCMToken(fcmToken) avec Firebase
+
+// Connexion / déconnexion du client
+Pingsell.login(email: user.email)
+Pingsell.logout()
+
+// Au bon moment : la fenêtre d'autorisation du système
+let granted = await Pingsell.requestPermission()
+
+// UNUserNotificationCenterDelegate
+func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,
+                            withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+    done(Pingsell.presentationOptions(for: n))
+}
+func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse,
+                            withCompletionHandler done: @escaping () -> Void) {
+    if !Pingsell.handleNotificationOpened(r) { /* vos autres notifications */ }
+    done()
+}
+
+// Centre de notifications : try await Pingsell.inbox(), unreadCount(), markRead(ids:), open(item)`,
+        `// iOS (Swift) — Xcode › File › Add Package Dependencies… › https://github.com/benjbin/pingsell
+import Pingsell
+
+// application(_:didFinishLaunchingWithOptions:)
+Pingsell.initialize(appKey: "${config.app_key}")   // tokenProvider: .fcm if the app uses Firebase
+UNUserNotificationCenter.current().delegate = self
+
+// application(_:didRegisterForRemoteNotificationsWithDeviceToken:)
+Pingsell.setAPNsToken(deviceToken)                 // or Pingsell.setFCMToken(fcmToken) with Firebase
+
+// Customer sign-in / sign-out
+Pingsell.login(email: user.email)
+Pingsell.logout()
+
+// At the right moment: the system permission prompt
+let granted = await Pingsell.requestPermission()
+
+// UNUserNotificationCenterDelegate
+func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,
+                            withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+    done(Pingsell.presentationOptions(for: n))
+}
+func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse,
+                            withCompletionHandler done: @escaping () -> Void) {
+    if !Pingsell.handleNotificationOpened(r) { /* your other notifications */ }
+    done()
+}
+
+// Notification center: try await Pingsell.inbox(), unreadCount(), markRead(ids:), open(item)`,
+      )
+        : lang === "android"
+        ? t(
+        `// Android (Kotlin) — l'app utilise Firebase (google-services.json)
+// settings.gradle.kts › dependencyResolutionManagement.repositories
+maven("https://jitpack.io")
+// app/build.gradle.kts
+implementation("com.github.benjbin:pingsell:${PINGSELL_SDK_VERSION}")
+
+// Application.onCreate
+Pingsell.initialize(this, appKey = "${config.app_key}")
+
+// Connexion / déconnexion du client
+Pingsell.login(email = user.email)
+Pingsell.logout()
+
+// Au bon moment (Android 13+ : fenêtre d'autorisation du système)
+Pingsell.requestPermission(activity) { granted -> }
+
+// Votre FirebaseMessagingService (sinon déclarez tech.pingsell.sdk.PingsellMessagingService)
+override fun onNewToken(token: String) { Pingsell.setFCMToken(token) }
+override fun onMessageReceived(message: RemoteMessage) {
+    if (Pingsell.handleMessage(this, message)) return
+    // vos autres notifications
+}
+
+// Activité ouverte par le tap : onCreate et onNewIntent
+Pingsell.handleOpen(intent)
+
+// Centre de notifications : Pingsell.inbox { result -> }, unreadCount, markRead, open(item)`,
+        `// Android (Kotlin) — the app uses Firebase (google-services.json)
+// settings.gradle.kts › dependencyResolutionManagement.repositories
+maven("https://jitpack.io")
+// app/build.gradle.kts
+implementation("com.github.benjbin:pingsell:${PINGSELL_SDK_VERSION}")
+
+// Application.onCreate
+Pingsell.initialize(this, appKey = "${config.app_key}")
+
+// Customer sign-in / sign-out
+Pingsell.login(email = user.email)
+Pingsell.logout()
+
+// At the right moment (Android 13+: system permission prompt)
+Pingsell.requestPermission(activity) { granted -> }
+
+// Your FirebaseMessagingService (or declare tech.pingsell.sdk.PingsellMessagingService)
+override fun onNewToken(token: String) { Pingsell.setFCMToken(token) }
+override fun onMessageReceived(message: RemoteMessage) {
+    if (Pingsell.handleMessage(this, message)) return
+    // your other notifications
+}
+
+// Activity opened by the tap: onCreate and onNewIntent
+Pingsell.handleOpen(intent)
+
+// Notification center: Pingsell.inbox { result -> }, unreadCount, markRead, open(item)`,
+      )
+        : lang === "sdk"
         ? t(
         `// React Native / Expo — SDK Pingsell (dossier sdk/expo du dépôt)
 import { Pingsell, PingsellInbox, usePingsellInbox } from "@pingsell/expo-push";
@@ -965,6 +1154,8 @@ POST ${API_URL}/api/v1/push/app/opened           // { "message_id": data.pingsel
                 onChange={setLang}
                 className="bg-white/10"
                 options={[
+                  { value: "ios", label: "iOS" },
+                  { value: "android", label: "Android" },
                   { value: "sdk", label: "React Native / Expo" },
                   { value: "http", label: t("API HTTP", "HTTP API") },
                 ]}
@@ -974,11 +1165,11 @@ POST ${API_URL}/api/v1/push/app/opened           // { "message_id": data.pingsel
           <p className="text-xs text-slate-500 dark:text-slate-400">
             {t(
               <>
-                Fonctionne avec Swift, Kotlin, React Native, Flutter ou Expo. Depuis votre back-office, utilisez plutôt <code>POST /api/v1/push/devices</code> avec une clé API secrète.
+                Le même SDK pour toutes les apps : seule la clé change. Flutter ou autre : utilisez l'API HTTP. Depuis votre back-office, utilisez plutôt <code>POST /api/v1/push/devices</code> avec une clé API secrète.
                 La donnée <code>pingsell_message_id</code> est incluse dans chaque notification.
               </>,
               <>
-                Works with Swift, Kotlin, React Native, Flutter or Expo. From your back office, use <code>POST /api/v1/push/devices</code> with a secret API key instead. The{" "}
+                The same SDK for every app: only the key changes. Flutter or anything else: use the HTTP API. From your back office, use <code>POST /api/v1/push/devices</code> with a secret API key instead. The{" "}
                 <code>pingsell_message_id</code> field is included in every notification.
               </>,
             )}
